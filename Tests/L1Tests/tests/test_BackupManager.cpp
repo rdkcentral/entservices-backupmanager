@@ -22,6 +22,9 @@
 #include <gtest/gtest.h>
 #include <atomic>
 #include <limits>
+#include <vector>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include "COMLinkMock.h"
 #include "BackupManager.h"
@@ -222,4 +225,75 @@ TEST_F(BackupManagerTest, EmptyPathDefaults)
 {
     // Test empty path defaults to safe default
     EXPECT_EQ(Core::ERROR_NONE, handler.Invoke(connection, _T("backupSettings"), _T("{\"context\":{\"scenario\":\"HOSPITALITY_RESET\", \"persistentPath\":\"\"}}"), response));
+}
+
+// RDKEMW-24515: Filesystem-backed regression tests; rejected paths must never reach a provider
+class BackupManagerPathTest : public BackupManagerTestProvider {
+protected:
+    std::string root;
+
+    BackupManagerPathTest() : BackupManagerTestProvider()
+    {
+        char dir[] = "/tmp/backupmgr-path-XXXXXX";
+        const char* created = mkdtemp(dir);
+        root = created ? created : "";
+    }
+
+    ~BackupManagerPathTest() override
+    {
+        unlink((root + "/fifo").c_str());
+        unlink((root + "/link").c_str());
+        unlink((root + "/dirlink").c_str());
+        rmdir((root + "/real").c_str());
+        rmdir(root.c_str());
+    }
+
+    string Request(const char* method, const std::string& path, uint32_t expected)
+    {
+        string out;
+        const std::string params = "{\"context\":{\"scenario\":\"HOSPITALITY_RESET\", \"persistentPath\":\"" + path + "\"}}";
+        EXPECT_EQ(expected, handler.Invoke(connection, method, params, out));
+        return out;
+    }
+};
+
+TEST_F(BackupManagerPathTest, UnsafePathsNeverReachProvider)
+{
+    ASSERT_FALSE(root.empty());
+    ASSERT_EQ(0, mkfifo((root + "/fifo").c_str(), 0600));
+    ASSERT_EQ(0, symlink("/etc", (root + "/link").c_str()));
+    ASSERT_EQ(0, mkdir((root + "/real").c_str(), 0700));
+    ASSERT_EQ(0, symlink((root + "/real").c_str(), (root + "/dirlink").c_str()));
+
+    EXPECT_CALL(backupProviderMock, Backup(_)).Times(0);
+    EXPECT_CALL(backupProviderMock, Restore(_)).Times(0);
+    EXPECT_CALL(backupProviderMock, Delete(_)).Times(0);
+
+    for (const std::string& path : std::vector<std::string>{
+             root + "/fifo",
+             root + "/fifo/sub",
+             root + "/link",
+             root + "/link/newdir/",
+             root + "/dirlink",
+             root + "/dirlink/sub/",
+             "/opt/../etc",
+             "/etc/backup/"}) {
+        Request("backupSettings", path, Core::ERROR_INVALID_PARAMETER);
+        Request("restoreSettings", path, Core::ERROR_INVALID_PARAMETER);
+        Request("deleteBackup", path, Core::ERROR_INVALID_PARAMETER);
+    }
+}
+
+TEST_F(BackupManagerPathTest, ExistingAndNewDirectoriesReachProvider)
+{
+    ASSERT_FALSE(root.empty());
+    ASSERT_EQ(0, mkdir((root + "/real").c_str(), 0700));
+
+    EXPECT_CALL(backupProviderMock, Backup(_)).Times(1).WillOnce(testing::Return(Core::ERROR_NONE));
+    EXPECT_CALL(backupProviderMock, Restore(_)).Times(1).WillOnce(testing::Return(Core::ERROR_NONE));
+    EXPECT_CALL(backupProviderMock, Delete(_)).Times(1).WillOnce(testing::Return(Core::ERROR_NONE));
+
+    Request("backupSettings", root + "/real/", Core::ERROR_NONE);
+    Request("restoreSettings", root + "/real/", Core::ERROR_NONE);
+    Request("deleteBackup", root + "/real/not-yet-created/", Core::ERROR_NONE);
 }

@@ -26,6 +26,7 @@
 #include <stdlib.h>
 #include <cstring>
 #include <cerrno>
+#include <vector>
 
 #define DEFAULT_BACKUP_PATH "/opt/secure/persistent/settings_backup/"
 #define DEFAULT_BACKUP_VARIANT "generic"
@@ -75,8 +76,28 @@ namespace Plugin {
             return false;
         }
 
-        // If the path exists, validate it more strictly
-        const int pathFd = open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+        // Compare resolved paths against resolved roots so symlinked system roots (e.g. /tmp) still work
+        std::vector<std::string> resolvedRoots;
+        for (const auto& prefix : safePrefixes)
+        {
+            char rootBuf[PATH_MAX];
+            resolvedRoots.push_back(realpath(prefix.c_str(), rootBuf) ? std::string(rootBuf) + "/" : prefix);
+        }
+        const auto withinRoots = [&resolvedRoots](const std::string& resolved) {
+            const std::string candidate = resolved + "/";
+            for (const auto& root : resolvedRoots)
+            {
+                if (candidate.compare(0, root.length(), root) == 0)
+                {
+                    return true;
+                }
+            }
+            return false;
+        };
+
+        // Existing target: must be a real directory (no symlink, no FIFO/device) inside the roots.
+        // O_NONBLOCK|O_DIRECTORY keep a special file from blocking the request thread.
+        const int pathFd = open(path.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
         if (pathFd >= 0)
         {
             char resolvedPath[PATH_MAX];
@@ -88,29 +109,36 @@ namespace Plugin {
                 return false;
             }
             resolvedPath[resolvedLength] = '\0';
-            std::string resolved(resolvedPath);
-
-            // Ensure resolved path is still within safe prefixes
-            bool resolvedSafe = false;
-            for (const auto& prefix : safePrefixes)
-            {
-                if (resolved.compare(0, prefix.length(), prefix) == 0)
-                {
-                    resolvedSafe = true;
-                    break;
-                }
-            }
-            if (!resolvedSafe)
-            {
-                return false;
-            }
+            return withinRoots(std::string(resolvedPath));
         }
-        else if (errno != ENOENT)
+        if (errno != ENOENT)
         {
             return false;
         }
 
-        return true;
+        // Missing target: resolve the deepest existing ancestor so a symlinked intermediate
+        // component cannot redirect creation outside the roots.
+        std::string probe = path;
+        while (probe.size() > 1 && probe.back() == '/')
+        {
+            probe.pop_back();
+        }
+        while (probe.size() > 1)
+        {
+            const size_t slash = probe.rfind('/');
+            probe = (slash == 0) ? "/" : probe.substr(0, slash);
+            char ancestorBuf[PATH_MAX];
+            struct stat info;
+            if (realpath(probe.c_str(), ancestorBuf) != nullptr)
+            {
+                return stat(ancestorBuf, &info) == 0 && S_ISDIR(info.st_mode) && withinRoots(std::string(ancestorBuf));
+            }
+            if (errno != ENOENT)
+            {
+                return false;
+            }
+        }
+        return false;
     }
 
     SERVICE_REGISTRATION(BackupManagerImplementation, 1, 0);

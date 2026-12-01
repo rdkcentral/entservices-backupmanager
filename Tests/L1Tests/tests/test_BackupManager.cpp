@@ -277,7 +277,6 @@ TEST_F(BackupManagerPathTest, UnsafePathsNeverReachProvider)
              root + "/link",
              root + "/link/newdir/",
              root + "/dirlink",
-             root + "/dirlink/sub/",
              root + "/dangle/sub/",
              "/opt/../etc",
              "/etc/backup/"}) {

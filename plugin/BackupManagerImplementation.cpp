@@ -95,51 +95,64 @@ namespace Plugin {
             return false;
         };
 
-        // Existing target: must be a real directory (no symlink, no FIFO/device) inside the roots.
-        // O_NONBLOCK|O_DIRECTORY keep a special file from blocking the request thread.
-        const int pathFd = open(path.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
-        if (pathFd >= 0)
+        // Walk the components below the approved prefix with openat(O_NOFOLLOW|O_PATH): every
+        // existing component must be a real directory (no symlink, FIFO, device or file), and
+        // the deepest existing directory must resolve inside the roots. O_PATH never blocks.
+        std::string prefixDir;
+        for (const auto& prefix : safePrefixes)
         {
-            char resolvedPath[PATH_MAX];
-            const std::string descriptorPath = "/proc/self/fd/" + std::to_string(pathFd);
-            const ssize_t resolvedLength = readlink(descriptorPath.c_str(), resolvedPath, sizeof(resolvedPath) - 1);
-            close(pathFd);
-            if (resolvedLength < 0)
+            if (path.compare(0, prefix.length(), prefix) == 0)
             {
-                return false;
+                prefixDir = prefix.substr(0, prefix.length() - 1);
+                break;
             }
-            resolvedPath[resolvedLength] = '\0';
-            return withinRoots(std::string(resolvedPath));
         }
-        if (errno != ENOENT)
+        int dirFd = open(prefixDir.c_str(), O_PATH | O_DIRECTORY | O_CLOEXEC);
+        if (dirFd < 0)
         {
             return false;
         }
-
-        // Missing target: resolve the deepest existing ancestor so a symlinked intermediate
-        // component cannot redirect creation outside the roots.
-        std::string probe = path;
-        while (probe.size() > 1 && probe.back() == '/')
+        size_t pos = prefixDir.length();
+        while (pos < path.length())
         {
-            probe.pop_back();
-        }
-        while (probe.size() > 1)
-        {
-            const size_t slash = probe.rfind('/');
-            probe = (slash == 0) ? "/" : probe.substr(0, slash);
-            char ancestorBuf[PATH_MAX];
-            struct stat info;
-            if (realpath(probe.c_str(), ancestorBuf) != nullptr)
+            const size_t next = path.find('/', pos + 1);
+            const std::string component = path.substr(pos + 1, (next == std::string::npos ? path.length() : next) - pos - 1);
+            pos = (next == std::string::npos) ? path.length() : next;
+            if (component.empty())
             {
-                return stat(ancestorBuf, &info) == 0 && S_ISDIR(info.st_mode) && withinRoots(std::string(ancestorBuf));
+                continue;
             }
-            if (errno != ENOENT || lstat(probe.c_str(), &info) == 0)
+            const int fd = openat(dirFd, component.c_str(), O_PATH | O_NOFOLLOW | O_CLOEXEC);
+            if (fd < 0)
             {
-                // A component that exists but cannot be resolved is a dangling symlink
+                if (errno != ENOENT)
+                {
+                    close(dirFd);
+                    return false;
+                }
+                break;
+            }
+            struct stat info;
+            const bool isDirectory = fstat(fd, &info) == 0 && S_ISDIR(info.st_mode);
+            close(dirFd);
+            dirFd = fd;
+            if (!isDirectory)
+            {
+                close(dirFd);
                 return false;
             }
         }
-        return false;
+
+        char resolvedPath[PATH_MAX];
+        const std::string descriptorPath = "/proc/self/fd/" + std::to_string(dirFd);
+        const ssize_t resolvedLength = readlink(descriptorPath.c_str(), resolvedPath, sizeof(resolvedPath) - 1);
+        close(dirFd);
+        if (resolvedLength < 0)
+        {
+            return false;
+        }
+        resolvedPath[resolvedLength] = '\0';
+        return withinRoots(std::string(resolvedPath));
     }
 
     SERVICE_REGISTRATION(BackupManagerImplementation, 1, 0);

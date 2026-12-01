@@ -244,6 +244,7 @@ protected:
         unlink((root + "/fifo").c_str());
         unlink((root + "/link").c_str());
         unlink((root + "/dirlink").c_str());
+        unlink((root + "/dangle").c_str());
         rmdir((root + "/real").c_str());
         rmdir(root.c_str());
     }
@@ -264,6 +265,7 @@ TEST_F(BackupManagerPathTest, UnsafePathsNeverReachProvider)
     ASSERT_EQ(0, symlink("/etc", (root + "/link").c_str()));
     ASSERT_EQ(0, mkdir((root + "/real").c_str(), 0700));
     ASSERT_EQ(0, symlink((root + "/real").c_str(), (root + "/dirlink").c_str()));
+    ASSERT_EQ(0, symlink("/nonexistent-backup-target", (root + "/dangle").c_str()));
 
     EXPECT_CALL(backupProviderMock, Backup(_)).Times(0);
     EXPECT_CALL(backupProviderMock, Restore(_)).Times(0);
@@ -276,6 +278,7 @@ TEST_F(BackupManagerPathTest, UnsafePathsNeverReachProvider)
              root + "/link/newdir/",
              root + "/dirlink",
              root + "/dirlink/sub/",
+             root + "/dangle/sub/",
              "/opt/../etc",
              "/etc/backup/"}) {
         Request("backupSettings", path, Core::ERROR_INVALID_PARAMETER);

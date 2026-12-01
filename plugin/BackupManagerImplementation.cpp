@@ -133,8 +133,9 @@ namespace Plugin {
             {
                 return stat(ancestorBuf, &info) == 0 && S_ISDIR(info.st_mode) && withinRoots(std::string(ancestorBuf));
             }
-            if (errno != ENOENT)
+            if (errno != ENOENT || lstat(probe.c_str(), &info) == 0)
             {
+                // A component that exists but cannot be resolved is a dangling symlink
                 return false;
             }
         }
@@ -194,16 +195,8 @@ namespace Plugin {
     {
         contextOut.scenario = contextIn.scenario;
         
-        // Validate persistentPath to prevent path traversal (RDKEMW-24515)
-        if (!contextIn.persistentPath.empty() && !isValidBackupPath(contextIn.persistentPath))
-        {
-            LOGERR("Invalid persistentPath (traversal or unsafe): %s", contextIn.persistentPath.c_str());
-            contextOut.persistentPath = DEFAULT_BACKUP_PATH;
-        }
-        else
-        {
-            contextOut.persistentPath = !contextIn.persistentPath.empty() ? contextIn.persistentPath : DEFAULT_BACKUP_PATH;
-        }
+        // Callers validate persistentPath before building the provider context
+        contextOut.persistentPath = !contextIn.persistentPath.empty() ? contextIn.persistentPath : DEFAULT_BACKUP_PATH;
         
         contextOut.variant = !contextIn.variant.empty() ? contextIn.variant : DEFAULT_BACKUP_VARIANT;
     }

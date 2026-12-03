@@ -42,6 +42,18 @@ namespace Plugin {
             return false;
         }
 
+        // The module's own default location is trusted; everything else is validated below
+        if (path == DEFAULT_BACKUP_PATH)
+        {
+            return true;
+        }
+
+        // Reject embedded NUL bytes: C-string consumers would see a different path
+        if (path.find('\0') != std::string::npos)
+        {
+            return false;
+        }
+
         // Reject relative paths
         if (path[0] != '/')
         {

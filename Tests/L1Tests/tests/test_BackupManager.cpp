@@ -241,6 +241,10 @@ protected:
 
     ~BackupManagerPathTest() override
     {
+        if (root.empty())
+        {
+            return;
+        }
         unlink((root + "/fifo").c_str());
         unlink((root + "/link").c_str());
         unlink((root + "/dirlink").c_str());
